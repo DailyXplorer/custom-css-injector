@@ -226,7 +226,8 @@
   }
 
   function hasTopLevelCssImport(value) {
-    if (typeof value !== 'string' || !value) return false;
+    // Escapes are allowed in the identifier, but the at-sign must be literal.
+    if (typeof value !== 'string' || !value.includes('@')) return false;
 
     let braceDepth = 0;
     let parenthesisDepth = 0;
@@ -325,7 +326,9 @@
   }
 
   function cssMayDependOnBaseUrl(value) {
-    if (typeof value !== 'string' || !value) return false;
+    // Even escaped function names require a literal opening parenthesis.
+    // A quoted import is the one URL form here that can omit it.
+    if (typeof value !== 'string' || (!value.includes('(') && !value.includes('@'))) return false;
 
     const urlFunctions = new Set(['url', 'src', 'image', 'image-set', '-webkit-image-set']);
     for (let index = 0; index < value.length; index += 1) {

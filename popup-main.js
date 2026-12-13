@@ -56,13 +56,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   const whatsNewBtn = document.getElementById('whats-new-btn');
   const extensionConstants = typeof CSSInjectorConstants !== 'undefined' ? CSSInjectorConstants : {};
   const saveConstants = extensionConstants.SAVE || {};
+  const SMALL_CSS_MAX_LENGTH = extensionConstants.STYLE?.SMALL_CSS_MAX_LENGTH ?? 64 * 1024;
   const uiConstants = extensionConstants.UI || {};
   const colorConstants = extensionConstants.COLORS || {};
   const STORAGE_TIMEOUT_MS = typeof (extensionConstants.STORAGE || {}).TIMEOUT_MS === 'number'
     ? extensionConstants.STORAGE.TIMEOUT_MS
     : 5000;
 
-  const LIVE_APPLY_DELAY_MS = typeof saveConstants.LIVE_APPLY_DELAY_MS === 'number' ? saveConstants.LIVE_APPLY_DELAY_MS : 200;
+  const LIVE_APPLY_DELAY_MS = saveConstants.LIVE_APPLY_DELAY_MS ?? 125;
+  const LARGE_CSS_APPLY_DELAY_MS = saveConstants.LARGE_CSS_APPLY_DELAY_MS ?? 200;
   const PERSIST_DELAY_MS = typeof saveConstants.PERSIST_DELAY_MS === 'number' ? saveConstants.PERSIST_DELAY_MS : 350;
 
   if ((versionText && !versionText.textContent) || whatsNewBtn) {
@@ -712,6 +714,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       clearTimeout(applyTimer);
       applyTimer = null;
     }
+    // Keep the longer debounce for large sheets. Each preview sends the
+    // full text to the tab and rebuilds the CSSOM fingerprint in every frame.
+    const delay = css.length > SMALL_CSS_MAX_LENGTH ? LARGE_CSS_APPLY_DELAY_MS : LIVE_APPLY_DELAY_MS;
     applyTimer = setTimeout(() => {
       applyTimer = null;
       const ctx = getCurrentTabContext();
@@ -724,7 +729,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }).catch((error) => {
         errorHandler.logError('scheduleApplyToTab', error);
       });
-    }, LIVE_APPLY_DELAY_MS);
+    }, delay);
   }
 
   async function waitForPersistQueue() {
@@ -1252,7 +1257,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     editor.addEventListener('input', () => {
       if (!currentHost || !currentTabScriptable || uiMutationLocked) return;
-      applyEditorMutation(editor.value);
+      applyEditorMutation();
       scheduleScrollbarMetricsUpdate();
     });
 

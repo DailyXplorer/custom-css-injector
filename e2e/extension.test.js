@@ -1042,6 +1042,44 @@ test('@import works through light/open/closed carriers and carriers disappear fo
   }
 });
 
+test('removes nested copies of obsolete import carriers without touching page styles', async () => {
+  await setStoredCss('@import "/import.css"; .probe { color: rgb(97, 98, 99) !important; }');
+  const page = await openFixture('/import.html');
+  try {
+    await page.waitForFunction(() => (
+      getComputedStyle(window.__importClosedRoot.querySelector('#import-closed-target')).color === 'rgb(20, 21, 22)'
+    ));
+    await page.evaluate(() => {
+      window.copies = [document, window.__importClosedRoot].map(scope =>
+        scope.querySelector('style[data-css-injector]').cloneNode(true));
+    });
+    await updateStoredItems({ [MANAGED_HOST]: '.probe { color: rgb(41, 42, 43); }' });
+    await page.waitForFunction(() => [document, window.__importClosedRoot].every(scope =>
+      !scope.querySelector('style[data-css-injector]')));
+    const colors = await page.evaluate(async () => {
+      const probes = [document.body, window.__importClosedRoot].map((parent, index) => {
+        // A named control can also hide the form's querySelectorAll method.
+        const wrapper = document.createElement(index ? 'form' : 'section');
+        wrapper.innerHTML = '<input name="querySelectorAll">' +
+          '<style data-css-injector="127.0.0.1">.probe { background: rgb(1, 2, 3) }</style>' +
+          '<span class="probe">sample</span>';
+        wrapper.prepend(window.copies[index]);
+        parent.appendChild(wrapper);
+        return wrapper.querySelector('.probe');
+      });
+      // Read after the mutation observers and their queued discovery have run.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      return probes.map(probe => [getComputedStyle(probe).color, getComputedStyle(probe).backgroundColor]);
+    });
+    assert.deepEqual(colors, [
+      ['rgb(41, 42, 43)', 'rgb(1, 2, 3)'],
+      ['rgb(41, 42, 43)', 'rgb(1, 2, 3)']
+    ]);
+  } finally {
+    await closePage(page);
+  }
+});
+
 test('discovers declarative shadow roots parsed after a blocking delayed script', async () => {
   await setStoredCss(`
     :root { --late-parser-active: yes; }

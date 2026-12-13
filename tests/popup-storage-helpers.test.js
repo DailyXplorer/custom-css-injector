@@ -52,6 +52,7 @@ test('normalizeHostname rejects the reserved internal namespace', () => {
 });
 
 test('normalizeHostname rejects credentials and ports instead of retargeting them', () => {
+  assert.equal(helpers.normalizeHostname('@example.com'), null);
   assert.equal(helpers.normalizeHostname('user@example.com'), null);
   assert.equal(helpers.normalizeHostname('user:pass@example.com'), null);
   assert.equal(helpers.normalizeHostname('example.com:'), null);
@@ -166,6 +167,16 @@ test('parseImportPayload lets later duplicate hosts win', () => {
 
   assert.equal(result.itemsToSet['example.com'], 'new');
   assert.equal(result.itemsToSet['example.com_enabled'], true);
+});
+
+test('parseImportPayload checks the normalized hostname against the internal namespace', () => {
+  for (const host of ['%5F%5Finternal.example', '\uFF3F\uFF3Finternal.example']) {
+    assert.throws(() => helpers.parseImportPayload({
+      type: meta.fileType,
+      schemaVersion: meta.schemaVersion,
+      entries: [{ host, css: 'p { color: red }' }]
+    }, meta), /Invalid host/, host);
+  }
 });
 
 test('parseImportPayload rejects reserved hosts without prototype pollution', () => {

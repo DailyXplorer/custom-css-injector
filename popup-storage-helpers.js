@@ -14,8 +14,7 @@
     if (typeof value !== 'string') return null;
     const trimmedValue = value.trim();
     if (!trimmedValue) return null;
-    if (trimmedValue.startsWith('__')) return null;
-    if (/[/\\?#]/.test(trimmedValue)) return null;
+    if (/[/\\?#@]/.test(trimmedValue)) return null;
 
     // URL normalizes explicit default ports away (for example, :80 on HTTP),
     // so reject port syntax before parsing. A bracketed IPv6 literal is the
@@ -32,7 +31,8 @@
         return null;
       }
       const normalizedHost = parsed.hostname.toLowerCase();
-      if (!normalizedHost || normalizedHost.endsWith('_enabled')) {
+      // URL decoding and Unicode normalization can introduce a reserved prefix.
+      if (!normalizedHost || isInternalStorageKey(normalizedHost) || normalizedHost.endsWith('_enabled')) {
         return null;
       }
       return normalizedHost;

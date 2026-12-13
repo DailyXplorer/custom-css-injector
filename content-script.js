@@ -493,12 +493,19 @@
   function ensureConstructedSheetInScope(scope) {
     if (managedStyleMode !== 'adopted' || !managedConstructedSheet || !scope) return false;
     try {
+      let currentSheets = scope.adoptedStyleSheets;
+      if (!Array.isArray(currentSheets)) return false;
+      // New components usually have no adopted sheets to inspect or reorder.
+      if (currentSheets.length === 0) {
+        scope.adoptedStyleSheets = [managedConstructedSheet];
+        sweptConstructedSheetScopes.add(scope);
+        return true;
+      }
       if (!sweptConstructedSheetScopes.has(scope)) {
         sweepManagedConstructedSheetsFromScope(scope, managedConstructedSheet);
         sweptConstructedSheetScopes.add(scope);
+        currentSheets = scope.adoptedStyleSheets;
       }
-      const currentSheets = scope.adoptedStyleSheets;
-      if (!Array.isArray(currentSheets)) return false;
       if (currentSheets[currentSheets.length - 1] === managedConstructedSheet) return true;
       const containsManagedSheet = currentSheets.includes(managedConstructedSheet);
       const containsForeignSheet = currentSheets.some((sheet) => sheet !== managedConstructedSheet);
@@ -570,7 +577,7 @@
     if (managedStyleMode !== 'adopted' || !managedConstructedSheet) return;
     const now = Date.now();
     const shouldRunFullCheck = forceFullCheck ||
-      managedConstructedCss.length <= CONSTRUCTED_SHEET_SMALL_CSS_BYTES ||
+      managedConstructedCss.length <= SMALL_CSS_MAX_LENGTH ||
       (now - managedConstructedLastFullCheck) >= CONSTRUCTED_SHEET_FULL_CHECK_DELAY_MS;
     if (isConstructedSheetQuickStateCurrent() && !shouldRunFullCheck) return;
     if (shouldRunFullCheck) {
@@ -632,7 +639,7 @@
   }
 
   function scheduleAdoptedSheetGuard() {
-    if (!ensureRuntimeActive() || managedStyleMode !== 'adopted' || adoptedSheetGuardTimer !== null) return;
+    if (adoptedSheetGuardTimer !== null || managedStyleMode !== 'adopted' || !ensureRuntimeActive()) return;
     adoptedSheetGuardTimer = setTimeout(() => {
       adoptedSheetGuardTimer = null;
       if (!ensureRuntimeActive() || managedStyleMode !== 'adopted' || !shadowState.active) return;
@@ -887,15 +894,14 @@
     if (!isElementNode(element)) return null;
 
     try {
-      if (chrome.dom && typeof chrome.dom.openOrClosedShadowRoot === 'function') {
-        const shadowRoot = chrome.dom.openOrClosedShadowRoot(element);
-        if (isShadowRoot(shadowRoot)) return shadowRoot;
-      }
+      // The DOM getter covers open roots without crossing the extension API.
+      const openRoot = element.shadowRoot;
+      if (isShadowRoot(openRoot)) return openRoot;
     } catch {
     }
-
     try {
-      return isShadowRoot(element.shadowRoot) ? element.shadowRoot : null;
+      const closedRoot = chrome.dom?.openOrClosedShadowRoot?.(element);
+      return isShadowRoot(closedRoot) ? closedRoot : null;
     } catch {
       return null;
     }
@@ -1019,72 +1025,70 @@
     removeShadowManagedStyleNode(shadowRoot, hostname);
   }
 
-  function registerShadowRoot(shadowRoot) {
-    if (!shadowState.active || !isShadowRoot(shadowRoot)) return;
-
-    const wasTracked = trackedShadowRoots.has(shadowRoot);
-    trackedShadowRoots.add(shadowRoot);
-    if (!wasTracked && managedStyleMode === 'adopted') {
-      getShadowStylesForHost(shadowRoot, shadowState.host).forEach((styleNode) => styleNode.remove());
+  function inspectAddedElement(element) {
+    if (element.localName === 'style') {
+      // A page can restore a whole subtree containing an obsolete @import
+      // carrier. Only the cached carrier for this scope may remain active.
+      if (element.getAttribute(STYLE_DATA_ATTRIBUTE) === shadowState.host && isOwnedManagedStyleNode(element)) {
+        const scope = element.getRootNode();
+        const cached = scope === document ? managedStyleCache : shadowStyleCache.get(scope);
+        if (cached?.node !== element) element.remove();
+      }
+      return null;
     }
+
+    const shadowRoot = getOpenOrClosedShadowRoot(element);
+    if (!shadowRoot) return null;
+    trackedShadowRoots.add(shadowRoot);
     ensureShadowManagedStyle(shadowRoot, shadowState.host, shadowState.css);
-    ensureShadowRootObserver(shadowRoot);
+    return shadowRoot;
   }
 
   function discoverShadowRootsFromNode(startNode) {
     if (!shadowState.active || !startNode) return;
 
-    const containers = [startNode];
-    const visitedContainers = new Set();
+    // Most inserted rows have only text. Check the host itself, including
+    // closed roots, before skipping the descendant query for a leaf.
+    const ownRoot = isElementNode(startNode) ? inspectAddedElement(startNode) : null;
+    if (!ownRoot && !startNode.firstElementChild) return;
 
+    // querySelectorAll never crosses a shadow boundary. Each root has one
+    // host, so the stack visits each subtree once without a visited set.
+    const containers = [startNode];
+    if (ownRoot) containers.push(ownRoot);
     while (containers.length > 0) {
       const container = containers.pop();
-      if (!container || visitedContainers.has(container)) continue;
-      visitedContainers.add(container);
-
-      const inspectElement = (element) => {
-        const shadowRoot = getOpenOrClosedShadowRoot(element);
-        if (!shadowRoot) return;
-
-        registerShadowRoot(shadowRoot);
-        if (!visitedContainers.has(shadowRoot)) {
-          containers.push(shadowRoot);
-        }
-      };
-
-      if (isElementNode(container)) inspectElement(container);
-
-      if (typeof container.querySelectorAll === 'function') {
-        try {
-          for (const element of container.querySelectorAll('*')) {
-            inspectElement(element);
-          }
-        } catch {
-        }
+      if (!container.firstElementChild) continue;
+      // A named form control can hide querySelectorAll on its form.
+      const elements = isElementNode(container)
+        ? Element.prototype.querySelectorAll.call(container, '*')
+        : container.querySelectorAll('*');
+      for (let index = 0; index < elements.length; index += 1) {
+        const element = elements[index];
+        const shadowRoot = inspectAddedElement(element);
+        if (shadowRoot) containers.push(shadowRoot);
       }
     }
   }
 
   function queueShadowDiscovery(startNode) {
-    if (!ensureRuntimeActive() || !shadowState.active) return;
-    if (startNode !== document && !isElementNode(startNode) && !isShadowRoot(startNode)) return;
-
-    pendingShadowDiscoveryTargets.add(startNode || document);
+    // All callers have already validated the runtime and active style once
+    // per event or mutation batch. Check again at the asynchronous boundary.
+    pendingShadowDiscoveryTargets.add(startNode);
     if (shadowDiscoveryScheduled) return;
 
     shadowDiscoveryScheduled = true;
     queueMicrotask(() => {
       shadowDiscoveryScheduled = false;
-      const candidates = Array.from(pendingShadowDiscoveryTargets);
-      pendingShadowDiscoveryTargets.clear();
+      const candidates = pendingShadowDiscoveryTargets;
+      pendingShadowDiscoveryTargets = new Set();
 
       if (!ensureRuntimeActive() || !shadowState.active) return;
-      if (candidates.includes(document)) {
+      if (candidates.has(document)) {
         discoverShadowRootsFromNode(document);
         return;
       }
 
-      const candidateSet = new Set(candidates);
       const queuedAncestorMemo = new WeakMap();
       const getDiscoveryParent = (node) => {
         try {
@@ -1100,7 +1104,7 @@
         let covered = false;
 
         while (ancestor) {
-          if (candidateSet.has(ancestor)) {
+          if (candidates.has(ancestor)) {
             covered = true;
             break;
           }
@@ -1122,13 +1126,10 @@
       // linear, even when queued elements are separated by detached spacers.
       // Sibling batches remain individual roots, avoiding a rescan of their
       // already-large parent.
-      const targets = [];
       for (const candidate of candidates) {
-        if (!hasQueuedAncestor(candidate)) targets.push(candidate);
-      }
-
-      for (const target of targets) {
-        discoverShadowRootsFromNode(target);
+        if (candidate.isConnected && candidate.ownerDocument === document && !hasQueuedAncestor(candidate)) {
+          discoverShadowRootsFromNode(candidate);
+        }
       }
     });
   }
@@ -1196,48 +1197,34 @@
     shadowCleanupTimer = setTimeout(cleanupDisconnectedShadowRoots, SHADOW_ROOT_CLEANUP_DELAY_MS);
   }
 
+  function queueAddedElements(mutations, checkStylesheets = false) {
+    let addedStylesheet = false;
+    let removedNodes = false;
+    for (const mutation of mutations) {
+      const added = mutation.addedNodes;
+      if (checkStylesheets && added.length > SHADOW_DISCOVERY_COALESCE_THRESHOLD) {
+        // For a large batch, checking the position of one fallback carrier is
+        // cheaper than searching every added subtree for author stylesheets.
+        addedStylesheet = true;
+      }
+      for (let index = 0; index < added.length; index += 1) {
+        const node = added[index];
+        if (!isElementNode(node)) continue;
+        queueShadowDiscovery(node);
+        if (checkStylesheets && !addedStylesheet && nodeContainsStylesheet(node)) addedStylesheet = true;
+      }
+      if (!removedNodes && mutation.removedNodes.length > 0) removedNodes = true;
+    }
+    if (removedNodes && trackedShadowRoots.size) scheduleShadowRootCleanup();
+    return addedStylesheet;
+  }
+
   function handleShadowRootMutations(shadowRoot, mutations) {
     if (!ensureRuntimeActive()) return;
     if (!shadowState.active || !trackedShadowRoots.has(shadowRoot)) return;
 
-    let removedNodes = false;
-    let addedStylesheet = false;
-    let addedManagedStyle = false;
-    for (const mutation of mutations) {
-      if (mutation.type !== 'childList') continue;
-
-      if (mutation.addedNodes.length > SHADOW_DISCOVERY_COALESCE_THRESHOLD) {
-        for (const addedNode of mutation.addedNodes) {
-          if (!isElementNode(addedNode)) continue;
-          queueShadowDiscovery(addedNode);
-          if (managedStyleMode === 'adopted' && nodeContainsManagedStyle(addedNode)) {
-            addedManagedStyle = true;
-          }
-        }
-        if (managedStyleMode === 'node') addedStylesheet = true;
-      } else {
-        for (const addedNode of mutation.addedNodes) {
-          if (!isElementNode(addedNode)) continue;
-          queueShadowDiscovery(addedNode);
-          if (managedStyleMode === 'node' && nodeContainsStylesheet(addedNode)) {
-            addedStylesheet = true;
-          }
-          if (managedStyleMode === 'adopted' && nodeContainsManagedStyle(addedNode)) {
-            addedManagedStyle = true;
-          }
-        }
-      }
-      if (mutation.removedNodes.length > 0) removedNodes = true;
-    }
-
-    if (removedNodes) scheduleShadowRootCleanup();
+    const addedStylesheet = queueAddedElements(mutations, managedStyleMode === 'node');
     if (managedStyleMode === 'adopted') {
-      if (addedManagedStyle) {
-        const cached = shadowStyleCache.get(shadowRoot);
-        getShadowStylesForHost(shadowRoot, shadowState.host).forEach((styleNode) => {
-          if (!cached || styleNode !== cached.node) styleNode.remove();
-        });
-      }
       ensureShadowManagedStyle(shadowRoot, shadowState.host, shadowState.css);
       return;
     }
@@ -1325,6 +1312,9 @@
     }
 
     shadowState = { active: true, host: hostname, css: cssContent };
+    if (!wasActive || hostChanged) {
+      window.addEventListener(SHADOW_ATTACHED_EVENT_NAME, handleShadowAttached, true);
+    }
 
     for (const shadowRoot of Array.from(trackedShadowRoots)) {
       ensureShadowManagedStyle(shadowRoot, hostname, cssContent);
@@ -1349,6 +1339,7 @@
 
     if (!shadowState.active || shadowState.host !== hostname) return;
 
+    window.removeEventListener(SHADOW_ATTACHED_EVENT_NAME, handleShadowAttached, true);
     if (shadowCleanupTimer !== null) {
       clearTimeout(shadowCleanupTimer);
       shadowCleanupTimer = null;
@@ -1428,7 +1419,7 @@
   const shadowStyleCache = new WeakMap();
   const shadowRootObservers = new WeakMap();
   const shadowStyleObservers = new WeakMap();
-  const pendingShadowDiscoveryTargets = new Set();
+  let pendingShadowDiscoveryTargets = new Set();
   const pendingShadowRootRecoveries = new Set();
   let shadowDiscoveryScheduled = false;
   let shadowCleanupTimer = null;
@@ -1452,7 +1443,9 @@
   const STYLE_GUARD_MAX_RECOVERIES_PER_WINDOW = 5;
   const SHADOW_ROOT_CLEANUP_DELAY_MS = 1000;
   const ADOPTED_SHEET_GUARD_DELAY_MS = 2000;
-  const CONSTRUCTED_SHEET_SMALL_CSS_BYTES = 64 * 1024;
+  const SMALL_CSS_MAX_LENGTH = typeof CSSInjectorConstants !== 'undefined'
+    ? CSSInjectorConstants.STYLE?.SMALL_CSS_MAX_LENGTH ?? 64 * 1024
+    : 64 * 1024;
   const CONSTRUCTED_SHEET_FULL_CHECK_DELAY_MS = 15000;
   const NODE_FALLBACK_GUARD_DELAY_MS = 2000;
   const SHADOW_DISCOVERY_COALESCE_THRESHOLD = 64;
@@ -1578,55 +1571,26 @@
       !!node.querySelector('style, link[rel="stylesheet"]');
   }
 
-  function nodeContainsManagedStyle(node) {
-    if (!isElementNode(node)) return false;
-    return typeof node.matches === 'function' &&
-      node.matches(STYLE_SELECTOR) &&
-      isOwnedManagedStyleNode(node);
-  }
-
   function handleManagedStyleMutations(mutations) {
     if (!ensureRuntimeActive()) return;
     ensureDomEventListeners();
 
-    let documentAddedManagedStyle = false;
     if (shadowState.active) {
       if (shadowScannedDocumentElement !== document.documentElement) {
         shadowScannedDocumentElement = document.documentElement;
         queueShadowDiscovery(document);
         scheduleShadowRootCleanup();
       }
-      let removedNodes = false;
-      for (const mutation of mutations) {
-        if (mutation.type !== 'childList') continue;
-        if (mutation.addedNodes.length > SHADOW_DISCOVERY_COALESCE_THRESHOLD) {
-          for (const addedNode of mutation.addedNodes) {
-            if (!isElementNode(addedNode)) continue;
-            queueShadowDiscovery(addedNode);
-            if (nodeContainsManagedStyle(addedNode)) documentAddedManagedStyle = true;
-          }
-        } else {
-          for (const addedNode of mutation.addedNodes) {
-            if (!isElementNode(addedNode)) continue;
-            queueShadowDiscovery(addedNode);
-            if (nodeContainsManagedStyle(addedNode)) documentAddedManagedStyle = true;
-          }
-        }
-        if (mutation.removedNodes.length > 0) removedNodes = true;
-      }
-      if (documentAddedManagedStyle) documentManagedNodesSwept = false;
-      if (removedNodes) scheduleShadowRootCleanup();
+      queueAddedElements(mutations);
     }
 
     if (managedStyleMode === 'adopted') {
       refreshConstructedSheetBaseIfNeeded();
-      ensureConstructedSheetInScope(document);
-      if (managedCssNeedsImportFallback) {
-        applyDocumentCSS(lastApplied.css, lastApplied.host);
-      } else if (documentAddedManagedStyle) {
-        applyDocumentCSS(lastApplied.css, lastApplied.host);
+      if (!managedCssNeedsImportFallback) {
+        ensureConstructedSheetInScope(document);
+        return;
       }
-      if (!managedCssNeedsImportFallback) return;
+      applyDocumentCSS(lastApplied.css, lastApplied.host);
     }
 
     const hostname = lastApplied.host;
@@ -2138,7 +2102,10 @@
     window.addEventListener('hashchange', handleHistoryNavigation);
     window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('load', handleWindowLoad);
-    window.addEventListener(SHADOW_ATTACHED_EVENT_NAME, handleShadowAttached, true);
+    // Activation scans existing roots. Until then there is nothing to discover.
+    if (shadowState.active) {
+      window.addEventListener(SHADOW_ATTACHED_EVENT_NAME, handleShadowAttached, true);
+    }
     document.addEventListener('DOMContentLoaded', handleDomContentLoaded);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
