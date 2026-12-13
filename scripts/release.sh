@@ -31,7 +31,11 @@ PACKAGE_PATHS=(
   whats-new.html
   whats-new.css
   icons
-  assets
+  assets/astryx
+  assets/fonts/hubot-sans
+  assets/fonts/libre-franklin
+  assets/fonts/lilex
+  assets/icons
 )
 
 usage() {
@@ -87,7 +91,11 @@ with zipfile.ZipFile(zip_path) as archive:
 
     required_files = {
         'LICENSE',
-        'assets/icons/check.svg',
+        'assets/astryx/LICENSE',
+        'assets/fonts/hubot-sans/LICENSE',
+        'assets/fonts/libre-franklin/LICENSE',
+        'assets/fonts/lilex/LICENSE',
+        'assets/icons/LICENSE',
     }
     missing_required_files = sorted(required_files - file_names)
     if missing_required_files:

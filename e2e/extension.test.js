@@ -1615,6 +1615,81 @@ test('loads the real popup page without script or console errors', async () => {
   }
 });
 
+test('popup and release notes follow the system theme and load their bundled fonts', async () => {
+  await setStoredCss('body { margin: 0; }');
+  const page = await openFixture('/light.html');
+  let popup;
+  let notes;
+  try {
+    popup = await openPopupForPage(page);
+    const version = await extensionWorker.evaluate(() => chrome.runtime.getManifest().version);
+    assert.equal(await popup.locator('#version-text').textContent(), `v${version}`);
+    const opened = browserContext.waitForEvent('page');
+    await popup.locator('#whats-new-btn').click();
+    notes = await opened;
+    await notes.waitForSelector('article');
+    assert.equal(await notes.locator('article').first().getAttribute('id'), `v${version.replaceAll('.', '-')}`);
+    await notes.setViewportSize({ width: 360, height: 800 });
+    for (const view of [popup, notes]) {
+      const backgrounds = [];
+      for (const colorScheme of ['light', 'dark']) {
+        await view.emulateMedia({ colorScheme });
+        const layout = await view.evaluate(async () => {
+          await document.fonts.ready;
+          const { body } = document;
+          return {
+            background: getComputedStyle(body).backgroundColor,
+            heading: getComputedStyle(document.querySelector('h1')).fontFamily,
+            text: getComputedStyle(body).fontFamily,
+            fonts: Array.from(document.fonts, font => font.status),
+            overflow: body.scrollWidth > body.clientWidth
+          };
+        });
+        assert.match(layout.heading, /Libre Franklin Variable/);
+        assert.match(layout.text, /Hubot Sans/);
+        assert.ok(layout.fonts.every(status => status === 'loaded'));
+        assert.equal(layout.overflow, false);
+        backgrounds.push(layout.background);
+      }
+      assert.notEqual(backgrounds[0], backgrounds[1]);
+    }
+  } finally {
+    await closePage(notes);
+    await closePage(popup);
+    await closePage(page);
+  }
+});
+
+test('the editor keeps the gutter aligned at the bottom and lets Shift+Tab move focus', async () => {
+  const css = '/* long line */'.repeat(12) + '\n'.repeat(9999) + 'body {}';
+  await setStoredCss(css);
+  const page = await openFixture('/light.html');
+  let popup;
+  try {
+    popup = await openPopupForPage(page);
+    const editor = popup.locator('#css-editor');
+    await popup.waitForFunction(() => document.querySelector('#line-numbers').textContent.endsWith('10000'));
+    await editor.evaluate(async (element) => {
+      await document.fonts.ready;
+      element.scrollTop = element.scrollHeight;
+    });
+    await popup.waitForFunction(() => {
+      const input = document.querySelector('#css-editor');
+      const gutter = document.querySelector('#line-numbers');
+      return input.scrollTop > 0 && input.scrollTop === gutter.scrollTop &&
+        gutter.scrollWidth <= gutter.clientWidth;
+    });
+    await editor.press('Shift+Tab');
+    assert.equal(await editor.evaluate(element => document.activeElement === element), false);
+    assert.equal(await editor.inputValue(), css);
+    await editor.press('Tab');
+    assert.equal((await editor.inputValue()).length, css.length + 2);
+  } finally {
+    await closePage(popup);
+    await closePage(page);
+  }
+});
+
 test('the popup edits, persists, toggles, switches hosts, and resets without reviving pending CSS', async () => {
   await setStoredCss('#light-target { color: rgb(1, 2, 3); }', {
     [FRAME_HOST]: '#light-target { color: rgb(10, 11, 12); }'
@@ -1625,6 +1700,7 @@ test('the popup edits, persists, toggles, switches hosts, and resets without rev
   try {
     popup = await openPopupForPage(page);
     const editor = popup.getByRole('textbox', { name: 'Custom CSS', exact: true });
+    assert.equal(await popup.locator('#site-host').textContent(), MANAGED_HOST);
     const editedCss = '#light-target { color: rgb(4, 5, 6); }';
     await editor.fill(editedCss);
     await page.waitForFunction(() => (
@@ -1652,6 +1728,7 @@ test('the popup edits, persists, toggles, switches hosts, and resets without rev
     await popup.waitForFunction(() => (
       document.querySelector('#css-editor').value === '#light-target { color: rgb(10, 11, 12); }'
     ));
+    assert.equal(await popup.locator('#site-host').textContent(), FRAME_HOST);
     await page.bringToFront();
     await popup.waitForFunction((css) => document.querySelector('#css-editor').value === css, editedCss);
 

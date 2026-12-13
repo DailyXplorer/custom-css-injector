@@ -2,7 +2,7 @@
 
 Chrome extension (Manifest V3) to inject custom CSS per domain — including iframes and Shadow DOM where supported.
 
-**Version:** 2.3.1
+**Version:** 2.3.2
 
 ## Compatibility
 
@@ -22,7 +22,8 @@ Chrome extension (Manifest V3) to inject custom CSS per domain — including ifr
 
 ## Features
 
-- Per-host CSS editor with enable/disable toggle
+- Per-host CSS editor with the current hostname and an enable/disable switch
+- Popup and release notes that follow the system light or dark theme
 - Live apply while editing
 - Import / export JSON configuration
 - SPA navigation and same/cross-origin iframe support
@@ -32,6 +33,10 @@ Chrome extension (Manifest V3) to inject custom CSS per domain — including ifr
 - Store name and summary in English, French, Spanish, Brazilian Portuguese, and German
 
 When updating from 2.2.0 or an earlier version, reload previously opened pages to activate the new extension there. The popup shows a reminder and continues to save edits. Compatible later updates reconnect existing tabs automatically.
+
+## Interface
+
+The popup and [release notes](whats-new.html) use a shared [Astryx Neutral](assets/astryx/neutral.css) theme adapted for native HTML controls and Chrome 111. Libre Franklin Variable sets the headings, Hubot Sans sets the interface text, and Lilex keeps code and line numbers aligned. The fonts and [Phosphor icons](assets/icons/) ship with the extension and their licenses.
 
 ## Styling deeply nested components
 

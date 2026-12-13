@@ -46,19 +46,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   const copyBtn = document.getElementById('copy-btn');
   const exportBtn = document.getElementById('export-btn');
   const importBtn = document.getElementById('import-btn');
-  const copyIcon = document.getElementById('copy-icon');
-  const exportIcon = document.getElementById('export-icon');
-  const importIcon = document.getElementById('import-icon');
+  const siteHost = document.getElementById('site-host');
   const importFileInput = document.getElementById('import-file');
   const configToast = document.getElementById('config-toast');
   const toggleLabel = document.querySelector('.toggle-label');
   const versionText = document.getElementById('version-text');
-  const whatsNewBtn = document.getElementById('whats-new-btn');
   const extensionConstants = typeof CSSInjectorConstants !== 'undefined' ? CSSInjectorConstants : {};
   const saveConstants = extensionConstants.SAVE || {};
   const SMALL_CSS_MAX_LENGTH = extensionConstants.STYLE?.SMALL_CSS_MAX_LENGTH ?? 64 * 1024;
-  const uiConstants = extensionConstants.UI || {};
-  const colorConstants = extensionConstants.COLORS || {};
   const STORAGE_TIMEOUT_MS = typeof (extensionConstants.STORAGE || {}).TIMEOUT_MS === 'number'
     ? extensionConstants.STORAGE.TIMEOUT_MS
     : 5000;
@@ -67,18 +62,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const LARGE_CSS_APPLY_DELAY_MS = saveConstants.LARGE_CSS_APPLY_DELAY_MS ?? 200;
   const PERSIST_DELAY_MS = typeof saveConstants.PERSIST_DELAY_MS === 'number' ? saveConstants.PERSIST_DELAY_MS : 350;
 
-  if ((versionText && !versionText.textContent) || whatsNewBtn) {
-    try {
-      const data = chrome.runtime.getManifest();
-      if (versionText && !versionText.textContent) {
-        versionText.textContent = `v${data.version}`;
-      }
-      if (whatsNewBtn) {
-        whatsNewBtn.textContent = `New v${data.version}`;
-      }
-    } catch {
-    }
-  }
+  versionText.textContent = `v${chrome.runtime.getManifest().version}`;
 
   const LOCAL_QUOTA_BYTES = (chrome.storage && chrome.storage.local && chrome.storage.local.QUOTA_BYTES) || (10 * 1024 * 1024);
   const LOCAL_MAX_ITEMS = (chrome.storage && chrome.storage.local && Number.isFinite(chrome.storage.local.MAX_ITEMS))
@@ -263,6 +247,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function updateEditor(state) {
+    // Use the same resolved host as persistence, including frame-0 fallback.
+    const host = state.disabled ? null : currentHost;
+    siteHost.textContent = host || 'Unavailable on this page';
+    siteHost.title = host || '';
     currentTabScriptable = state.scriptable === true;
 
     if (state.disabled) {
@@ -345,23 +333,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  function applyUiConstants() {
-    const rootStyle = document.documentElement.style;
-    const setCssVar = (name, value) => {
-      if (typeof value !== 'string' || !value) return;
-      rootStyle.setProperty(name, value);
-    };
-
-    setCssVar('--editor-height', uiConstants.EDITOR_HEIGHT);
-    setCssVar('--line-numbers-width', uiConstants.LINE_NUMBERS_WIDTH);
-    setCssVar('--icon-size-small', uiConstants.ICON_SIZE_SMALL);
-    setCssVar('--icon-size-normal', uiConstants.ICON_SIZE_NORMAL);
-    setCssVar('--primary-color', colorConstants.PRIMARY);
-    setCssVar('--primary-hover', colorConstants.PRIMARY_HOVER);
-    setCssVar('--success-color', colorConstants.SUCCESS);
-    setCssVar('--error-color', colorConstants.ERROR);
-  }
-
   const errorHandler = {
     logError(context, error) {
       console.error(`[CSS Injector] ${context}:`, error);
@@ -405,42 +376,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, configTransfer.TOAST_DURATION_MS);
   }
 
-  function getIconSource(iconElement) {
-    if (!iconElement) return '';
-    return iconElement.getAttribute('src') || iconElement.getAttribute('data-src') || '';
-  }
+  const buttonFeedbackTimers = new WeakMap();
 
-  function setIconSource(iconElement, source) {
-    if (!iconElement || !source) return;
-    iconElement.setAttribute('src', source);
-    iconElement.removeAttribute('data-src');
-  }
-
-  const buttonFeedbackState = new WeakMap();
-
-  function flashButtonSuccess(buttonElement, iconElement, fallbackSource) {
-    if (!buttonElement || !iconElement) return;
-
-    let feedback = buttonFeedbackState.get(buttonElement);
-    if (feedback) {
-      clearTimeout(feedback.timer);
-    } else {
-      feedback = { originalSource: getIconSource(iconElement) || fallbackSource || '' };
-      buttonFeedbackState.set(buttonElement, feedback);
-    }
-
-    buttonElement.setAttribute('aria-pressed', 'true');
-    setIconSource(iconElement, 'assets/icons/check.svg');
-    buttonElement.style.color = 'var(--success-color)';
-
-    feedback.timer = setTimeout(() => {
-      buttonFeedbackState.delete(buttonElement);
-      if (feedback.originalSource) {
-        setIconSource(iconElement, feedback.originalSource);
-      }
-      buttonElement.style.color = '';
-      buttonElement.setAttribute('aria-pressed', 'false');
-    }, configTransfer.BUTTON_FEEDBACK_MS);
+  function flashButtonSuccess(button) {
+    // Repeated clicks extend the same confirmation, without replacing the icon.
+    clearTimeout(buttonFeedbackTimers.get(button));
+    button.classList.add('is-success');
+    buttonFeedbackTimers.set(button, setTimeout(() => {
+      button.classList.remove('is-success');
+      buttonFeedbackTimers.delete(button);
+    }, configTransfer.BUTTON_FEEDBACK_MS));
   }
 
   function createTabContext(tab) {
@@ -1109,7 +1054,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const exportJson = JSON.stringify(payload, null, 2);
       triggerDownload(storageHelpers.createExportFilename(), exportJson, 'application/json');
 
-      flashButtonSuccess(exportBtn, exportIcon, 'assets/icons/download.svg');
+      flashButtonSuccess(exportBtn);
       showConfigToast(`Export completed (${entries.length} site${entries.length === 1 ? '' : 's'}).`, 'success');
       errorHandler.logSuccess(`Export completed for ${entries.length} site(s)`);
     } catch (error) {
@@ -1183,7 +1128,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         allowDuringUiMutation: true
       });
 
-      flashButtonSuccess(importBtn, importIcon, 'assets/icons/upload.svg');
+      flashButtonSuccess(importBtn);
       showConfigToast(`Import completed (${importedHosts.size} site${importedHosts.size === 1 ? '' : 's'}).`, 'success');
       errorHandler.logSuccess(`Import completed for ${importedHosts.size} site(s)`);
     } catch (error) {
@@ -1292,7 +1237,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     editor.addEventListener('keydown', (e) => {
       if (uiMutationLocked || editor.readOnly) return;
-      if (e.key !== 'Tab') return;
+      // Only a plain Tab indents. Shift+Tab must let keyboard users leave the editor.
+      if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
 
       e.preventDefault();
       if (typeof document.execCommand === 'function' && document.execCommand('insertText', false, '  ')) {
@@ -1467,7 +1413,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       try {
         await navigator.clipboard.writeText(cssContent);
-        flashButtonSuccess(copyBtn, copyIcon, 'assets/icons/copy.svg');
+        flashButtonSuccess(copyBtn);
         errorHandler.logSuccess('CSS copied to clipboard');
       } catch (error) {
         errorHandler.logError('copyCSS', error);
@@ -1549,7 +1495,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function initialize() {
-    applyUiConstants();
     setupEventHandlers();
     window.addEventListener('resize', () => {
       scheduleScrollbarMetricsUpdate();
